@@ -9,11 +9,24 @@ if n == 0 and new in b: print('a10dispatch_patch: selector already renamed')
 else:
     i = b.index(old)
     if n > 1:   # cache-extracted images can carry a second copy outside any section (LINKEDIT): use the __objc_methname one
+        import struct
         sec = None
-        for l in subprocess.run(['otool', '-l', p], capture_output=True, text=True).stdout.split('sectname ')[1:]:
-            f = l.split()
-            if f[0] == '__objc_methname':
-                kv = dict(zip(f[1::2], f[2::2])); sec = (int(kv['offset']), int(kv['size'], 16)); break
+        if b[:4] == b'\xcf\xfa\xed\xfe':
+            ncmds = struct.unpack_from('<I', b, 16)[0]
+            off = 32
+            for _ in range(ncmds):
+                cmd, cmdsize = struct.unpack_from('<II', b, off)
+                if cmd == 0x19:  # LC_SEGMENT_64
+                    nsects = struct.unpack_from('<I', b, off + 64)[0]
+                    soff = off + 72
+                    for _ in range(nsects):
+                        sname = b[soff:soff + 16].split(b'\0', 1)[0]
+                        if sname == b'__objc_methname':
+                            size, fileoff = struct.unpack_from('<QI', b, soff + 40)
+                            sec = (fileoff, size); break
+                        soff += 80
+                if sec: break
+                off += cmdsize
         assert sec, f'{n} copies of the selector string and no __objc_methname'
         hits = [j for j in range(len(b)) if b.startswith(old, j) and sec[0] <= j + 1 < sec[0] + sec[1]]
         assert len(hits) == 1, f'{len(hits)} copies of the selector string in __objc_methname'

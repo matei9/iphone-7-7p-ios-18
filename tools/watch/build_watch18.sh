@@ -74,7 +74,7 @@ for f in NTKParameciumFaceBundleCompanion NTKPrideWeaveFaceBundleCompanion; do
 	codesign --remove-signature "$out/$fb/$f.bundle/$f" 2> /dev/null
 	python3 -I "$here/lc_room.py" "$out/$fb/$f.bundle/$f" "$out/$fb/$f.bundle/$f" 80 > /dev/null 2>&1 || true
 	python3 -I "$tools/a10dispatch/a10dispatch_patch.py" "$out/$fb/$f.bundle/$f" > /dev/null || { echo "a10dispatch patch of $f failed"; exit 1 }
-	otool -L "$out/$fb/$f.bundle/$f" | grep -q /usr/lib/a10dispatch.dylib || { echo "a10dispatch: no load command in $f"; exit 1 }
+	grep -qa /usr/lib/a10dispatch.dylib "$out/$fb/$f.bundle/$f" || { echo "a10dispatch: no load command in $f"; exit 1 }
 	sign_bundle "$out/$fb/$f.bundle"
 done
 

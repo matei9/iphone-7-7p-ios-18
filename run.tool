@@ -672,8 +672,12 @@ function check_and_get_deps
 			fi
 			curl -Lf -o gaster-src.zip 'https://github.com/verygenericname/gaster/archive/d4b98423ee92935ba04646ea41a1ed74a27202a1.zip'
 			unzip -o -q gaster-src.zip
-			local gtarget=
-			[[ -n "$IS_DARWIN" ]] && gtarget=macos
+			local gtarget=libusb
+			if [[ -n "$IS_DARWIN" ]]; then
+				gtarget=macos
+			else
+				sed -i 's/ -static//' gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1/Makefile
+			fi
 			make -C gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1 $gtarget > gaster-build.log 2>&1 || { user_message "gaster build failed (see $deps_path/gaster-build.log)"; exit 1 }
 			mkdir -p "SSHRD_Script/$sshrd_os"
 			mv gaster-d4b98423ee92935ba04646ea41a1ed74a27202a1/gaster "SSHRD_Script/$sshrd_os/gaster"
