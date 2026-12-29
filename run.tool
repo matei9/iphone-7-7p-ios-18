@@ -1810,8 +1810,18 @@ function install_baseband_links
 		src=Mav16; dst=Mav17; oldid=009540E1; newid=0003B0E1
 	fi
 	user_message "linking baseband firmware ($dst -> $src) and FDR files ($newid -> $oldid)"
-	ios_ssh_try /sbin/mount_apfs /dev/disk0s1s5 /mnt5 > /dev/null 2>&1 || true
-	ios_ssh test -d /mnt5/FactoryData/System/Library/Caches/com.apple.factorydata || { user_message 'FactoryData not found on disk0s1s5'; exit 1 }
+	local fd_dev=
+	for dev in /dev/disk0s1s5 /dev/disk0s1s7 /dev/disk0s1s4 /dev/disk0s1s3 /dev/disk0s1s6; do
+		ios_ssh_try /sbin/umount /mnt5 > /dev/null 2>&1 || true
+		ios_ssh_try /sbin/mount_apfs "$dev" /mnt5 > /dev/null 2>&1 || continue
+		if ios_ssh_try test -d /mnt5/FactoryData/System/Library/Caches/com.apple.factorydata; then
+			fd_dev="$dev"
+			break
+		fi
+		ios_ssh_try /sbin/umount /mnt5 > /dev/null 2>&1 || true
+	done
+	[[ -n "$fd_dev" ]] || { user_message 'FactoryData not found on any disk0s1s* volume'; exit 1 }
+	user_message "found FactoryData on $fd_dev"
 	ios_ssh sh -s <<EOF
 set -e
 B=/mnt6/$preboot_folder/usr/local/standalone/firmware/Baseband
