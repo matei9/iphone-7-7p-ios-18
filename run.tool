@@ -530,7 +530,12 @@ function zip_get
 
 	user_message "fetching ${member:t}"
 	rm -rf "${d:?}"; mkdir -p "$d"
-	( cd "$d" && { [[ -x "$deps_path/SSHRD_Script/$sshrd_os/pzb" ]] && "$deps_path/SSHRD_Script/$sshrd_os/pzb" -g "$member" "$url" || pzb -g "$member" "$url"; } ) || true
+	if [[ -n "$IS_LINUX" && -f "$P/tools/linux/pzb_stream.py" ]]; then
+		python3 -I "$P/tools/linux/pzb_stream.py" "$url" "$member" "$d/${member:t}" \
+			|| ( cd "$d" && { [[ -x "$deps_path/SSHRD_Script/$sshrd_os/pzb" ]] && "$deps_path/SSHRD_Script/$sshrd_os/pzb" -g "$member" "$url" || pzb -g "$member" "$url"; } ) || true
+	else
+		( cd "$d" && { [[ -x "$deps_path/SSHRD_Script/$sshrd_os/pzb" ]] && "$deps_path/SSHRD_Script/$sshrd_os/pzb" -g "$member" "$url" || pzb -g "$member" "$url"; } ) || true
+	fi
 	[[ -s "$d/${member:t}" ]] || { user_message "failed to fetch $member"; exit 1 }
 
 	# Cache small members (<100 MB) always; cache large ones (.dmg / .aea) when CACHE_IPSW=1
@@ -941,61 +946,72 @@ function get_se2_18_files
 	[[ -e "$d/.complete" ]] && return
 	free_gb=$(( $(df -k "$deps_path" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
 	(( free_gb >= 20 )) || { user_message "the iPhone SE 2 iOS 18 files need about 20 GB free while fetching; only $free_gb GB free"; exit 1 }
-	if [[ -n "$SE2_OTA" ]]
-	then
-		ota="$SE2_OTA"
-		rm -rf "${d:?}"
-		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
-	elif [[ -s "$d/ota.zip" && $(file_size "$d/ota.zip") == $ota_se2_18_size ]]
-	then
-		ota="$d/ota.zip"
-		user_message 'reusing existing deps/se2_18/ota.zip (6.6 GB)'
-		rm -rf "$d/root" "$d/apps" "$d/x" "$d/aea_out" "$d/mnt" "$d/root.dmg" "$d/root.dmg.aea"
-		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
+	if [[ -s "$d/apps/Applications/MobilePhone.app/MobilePhone" && -s "$d/root/System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat" ]]; then
+		user_message 'reusing already-extracted SE 2 18.7.8 OTA files and MobilePhone.app'
+		dmg_umount "$d/mnt" 2> /dev/null || true
+		rm -rf "$d/x" "$d/aea_out" "$d/mnt" "$d/root.dmg.aea"
+		get_ipsw_tool
 	else
-		rm -rf "${d:?}"
-		mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
-		ota="$d/ota.zip"
-		user_message 'fetching the iPhone SE 2 18.7.8 OTA, 6.6 GB (deleted once the needed files are copied)'
-		curl -L --fail -o "$ota" "$ota_se2_18" || { user_message 'SE 2 18.7.8 OTA download failed'; exit 1 }
+		if [[ -n "$SE2_OTA" ]]
+		then
+			ota="$SE2_OTA"
+			rm -rf "${d:?}"
+			mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
+		elif [[ -s "$d/ota.zip" && $(file_size "$d/ota.zip") == $ota_se2_18_size ]]
+		then
+			ota="$d/ota.zip"
+			user_message 'reusing existing deps/se2_18/ota.zip (6.6 GB)'
+			rm -rf "$d/root" "$d/apps" "$d/x" "$d/aea_out" "$d/mnt" "$d/root.dmg" "$d/root.dmg.aea"
+			mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
+		else
+			rm -rf "${d:?}"
+			mkdir -p "$d/root" "$d/apps/Applications" "$d/x"
+			ota="$d/ota.zip"
+			user_message 'fetching the iPhone SE 2 18.7.8 OTA, 6.6 GB (deleted once the needed files are copied)'
+			curl -L --fail -o "$ota" "$ota_se2_18" || { user_message 'SE 2 18.7.8 OTA download failed'; exit 1 }
+		fi
+		get_ipsw_tool
+		[[ $(file_size "$ota") == $ota_se2_18_size ]] || { user_message "$ota is not the SE 2 18.7.8 OTA (size)"; exit 1 }
+		user_message 'extracting the iPhone files from the SE 2 18.7.8 OTA'
+		if [[ -n "$IS_LINUX" ]]; then
+			mkdir -p "$d/x/se2_18"
+			python3 -I "$P/tools/linux/ota_extract.py" "$ota" "$se2_18_pattern" "$d/x/se2_18" > "$d/ota_extract.log" 2>&1 \
+				|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+		else
+			ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
+				|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
+		fi
+		local x=("$d/x"/*(/N))
+		(( ${#x} == 1 )) || { user_message 'SE 2 OTA extract: unexpected output layout'; exit 1 }
+		tar_clean -cf - -C "$x[1]" -T "$artifacts_path/se2_files_18.txt" | tar -xf - -C "$d/root" \
+			|| { user_message 'copying the SE 2 18 files failed'; exit 1 }
+		[[ -s "$d/root/System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat" && -d "$d/root/System/Library/Carrier Bundles/iPhone/Default.bundle" ]] \
+			|| { user_message 'SE 2 18 files incomplete'; exit 1 }
+		# the extract has files only; recreate the OTA's empty folders (the <lang>.lproj language markers: without them the
+		# Phone app showed CONTACTS_TITLE etc. instead of text), in the extract and next to the copied files (tools/se2_18)
+		unzip -p "$ota" AssetData/post.bom > "$d/post.bom" && lsbom -p fM "$d/post.bom" > "$d/post_bom.txt" \
+			|| { user_message 'reading the SE 2 OTA file list failed'; exit 1 }
+		python3 -I "$P/tools/se2_18/ota_dirs.py" "$d/post_bom.txt" "$se2_18_pattern" "$x[1]" "$d/root" > /dev/null \
+			|| { user_message 'recreating the SE 2 OTA folders failed'; exit 1 }
+		rm "$d/post.bom" "$d/post_bom.txt"
+		# hide the keypad's dual-SIM line pill (one SIM: it showed "USER_LABEL_PRIMARY"; tools/phonefix)
+		python3 -I "$P/tools/phonefix/patch_mobilephone.py" "$x[1]/Applications/MobilePhone.app/MobilePhone" > /dev/null \
+			|| { user_message 'patching MobilePhone failed'; exit 1 }
+		zsh "$P/tools/e2a/e2a_app.sh" "$x[1]/Applications/MobilePhone.app" "$d/apps/Applications" > /dev/null 2>&1 || { user_message 'e2a of MobilePhone.app failed'; exit 1 }
+		rm -rf "$d/x"
+		[[ -z "$SE2_OTA" ]] && rm -f "$ota"
 	fi
-	get_ipsw_tool
-	[[ $(file_size "$ota") == $ota_se2_18_size ]] || { user_message "$ota is not the SE 2 18.7.8 OTA (size)"; exit 1 }
-	user_message 'extracting the iPhone files from the SE 2 18.7.8 OTA'
-	if [[ -n "$IS_LINUX" ]]; then
-		mkdir -p "$d/x/se2_18"
-		python3 -I "$P/tools/linux/ota_extract.py" "$ota" "$se2_18_pattern" "$d/x/se2_18" > "$d/ota_extract.log" 2>&1 \
-			|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
-	else
-		ipsw ota extract --confirm --pattern "$se2_18_pattern" -o "$d/x" "$ota" > "$d/ota_extract.log" 2>&1 \
-			|| { user_message "SE 2 OTA extract failed (see $d/ota_extract.log)"; exit 1 }
-	fi
-	local x=("$d/x"/*(/N))
-	(( ${#x} == 1 )) || { user_message 'SE 2 OTA extract: unexpected output layout'; exit 1 }
-	tar_clean -cf - -C "$x[1]" -T "$artifacts_path/se2_files_18.txt" | tar -xf - -C "$d/root" \
-		|| { user_message 'copying the SE 2 18 files failed'; exit 1 }
-	[[ -s "$d/root/System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat" && -d "$d/root/System/Library/Carrier Bundles/iPhone/Default.bundle" ]] \
-		|| { user_message 'SE 2 18 files incomplete'; exit 1 }
-	# the extract has files only; recreate the OTA's empty folders (the <lang>.lproj language markers: without them the
-	# Phone app showed CONTACTS_TITLE etc. instead of text), in the extract and next to the copied files (tools/se2_18)
-	unzip -p "$ota" AssetData/post.bom > "$d/post.bom" && lsbom -p fM "$d/post.bom" > "$d/post_bom.txt" \
-		|| { user_message 'reading the SE 2 OTA file list failed'; exit 1 }
-	python3 -I "$P/tools/se2_18/ota_dirs.py" "$d/post_bom.txt" "$se2_18_pattern" "$x[1]" "$d/root" > /dev/null \
-		|| { user_message 'recreating the SE 2 OTA folders failed'; exit 1 }
-	rm "$d/post.bom" "$d/post_bom.txt"
-	# hide the keypad's dual-SIM line pill (one SIM: it showed "USER_LABEL_PRIMARY"; tools/phonefix)
-	python3 -I "$P/tools/phonefix/patch_mobilephone.py" "$x[1]/Applications/MobilePhone.app/MobilePhone" > /dev/null \
-		|| { user_message 'patching MobilePhone failed'; exit 1 }
-	zsh "$P/tools/e2a/e2a_app.sh" "$x[1]/Applications/MobilePhone.app" "$d/apps/Applications" > /dev/null 2>&1 || { user_message 'e2a of MobilePhone.app failed'; exit 1 }
-	rm -rf "$d/x"
-	[[ -z "$SE2_OTA" ]] && rm -f "$ota"
 
-	user_message 'fetching the iPhone SE 2 18.6.2 root image for Wallet (deleted once Wallet is copied)'
-	zip_get "$ipsw_se2_18" "$se2_18_root" "$d/root.dmg.aea"
-	mkdir -p "$d/aea_out"
-	ipsw fw aea -o "$d/aea_out" "$d/root.dmg.aea" > /dev/null || { user_message 'AEA decrypt of the SE 2 18.6.2 root failed'; exit 1 }
-	rm "$d/root.dmg.aea"
-	mv "$d/aea_out/"*.dmg "$d/root.dmg" && rm -rf "$d/aea_out"
+	if [[ ! -s "$d/root.dmg" ]]; then
+		user_message 'fetching the iPhone SE 2 18.6.2 root image for Wallet (deleted once Wallet is copied)'
+		zip_get "$ipsw_se2_18" "$se2_18_root" "$d/root.dmg.aea"
+		mkdir -p "$d/aea_out"
+		ipsw fw aea -o "$d/aea_out" "$d/root.dmg.aea" > /dev/null || { user_message 'AEA decrypt of the SE 2 18.6.2 root failed'; exit 1 }
+		rm "$d/root.dmg.aea"
+		mv "$d/aea_out/"*.dmg "$d/root.dmg" && rm -rf "$d/aea_out"
+	else
+		user_message 'reusing already-decrypted SE 2 18.6.2 root image (deps/se2_18/root.dmg)'
+	fi
 	mkdir -p "$d/mnt"
 	dmg_mount "$d/root.dmg" "$d/mnt" || { user_message 'failed to mount the SE 2 18.6.2 root image'; exit 1 }
 	trap "dmg_umount '$d/mnt'" EXIT
