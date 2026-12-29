@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Minimal Linux replacement for macOS /usr/libexec/PlistBuddy (uses stdlib plistlib).
+
+Supports the subset used by ios18iphone7:
+  PlistBuddy [-x] -c '<command>'... <file>
+  PlistBuddy <file> [-x] -c '<command>'...
+
+Commands (case-insensitive):
+  Print [keypath]
+  Add <keypath> <type> [value]
+  Set <keypath> <value>
+  Delete <keypath>
+"""
+import base64
+import datetime
+import os
+import plistlib
+import shlex
+import sys
+
+
+def load_plist(path):
+    if not os.path.exists(path):
+        return {}, plistlib.FMT_XML
+    with open(path, 'rb') as f:
+        raw = f.read()
+    if not raw.strip():
+        return {}, plistlib.FMT_XML
+    fmt = plistlib.FMT_BINARY if raw.startswith(b'bplist') else plistlib.FMT_XML
+    return plistlib.loads(raw), fmt
+
+
+def save_plist(path, data, fmt):
+    tmp = path + '.tmp_plistbuddy'
+    with open(tmp, 'wb') as f:
+        plistlib.dump(data, f, fmt=fmt)
+    os.replace(tmp, path)
+
+
+def split_keypath(keypath):
+    """Split a PlistBuddy colon-delimited keypath, handling escaped colons."""
+    if not keypath or keypath == ':':
+        return [], False
+    append_array = keypath.endswith(':') and not keypath.endswith('\\:')
+    if keypath.startswith(':'):
+        keypath = keypath[1:]
+    if append_array and keypath.endswith(':'):
+        keypath = keypath[:-1]
+    if not keypath:
+        return [], append_array
+
+    parts = []
+    buf = []
+    i = 0
+    while i < len(keypath):
+        ch = keypath[i]
+        if ch == '\\' and i + 1 < len(keypath):
+            buf.append(keypath[i + 1])
+            i += 2
+        elif ch == ':':
+            parts.append(''.join(buf))
+            buf = []
+            i += 1
+        else:
+            buf.append(ch)
+            i += 1
+    parts.append(''.join(buf))
+    return parts, append_array
+
+
+def parse_typed_value(typ, val_str):
+    t = typ.lower()
+    if t == 'string':
+        return '' if val_str is None else str(val_str)
+    if t == 'integer':
+        return int(val_str, 0) if val_str is not None else 0
+    if t == 'real':
+        return float(val_str) if val_str is not None else 0.0
+    if t == 'bool':
+        if val_str is None:
+            return False
+        return val_str.lower() in ('true', 'yes', '1')
+    if t == 'array':
+        return []
+    if t == 'dict':
+        return {}
+    if t == 'data':
+        return base64.b64decode(val_str) if val_str else b''
+    if t == 'date':
+        if not val_str:
+            return datetime.datetime.now(datetime.timezone.utc)
+        return datetime.datetime.fromisoformat(val_str)
+    raise ValueError(f'unsupported type: {typ}')
+
+
+def coerce_existing(old_val, val_str):
+    if isinstance(old_val, bool):
+        return val_str.lower() in ('true', 'yes', '1')
+    if isinstance(old_val, int):
+        return int(val_str, 0)
+    if isinstance(old_val, float):
+        return float(val_str)
+    if isinstance(old_val, (bytes, bytearray)):
+        return base64.b64decode(val_str)
+    return val_str
+
+
+def navigate(data, parts):
+    cur = data
+    for part in parts:
+        if isinstance(cur, dict):
+            if part not in cur:
+                raise KeyError(part)
+            cur = cur[part]
+        elif isinstance(cur, list):
+            idx = int(part)
+            cur = cur[idx]
+        else:
+            raise KeyError(part)
+    return cur
+
+
+def format_value(val, indent=0):
+    pad = '    ' * indent
+    if isinstance(val, bool):
+        return 'true' if val else 'false'
+    if isinstance(val, dict):
+        lines = ['Dict {']
+        for k, v in val.items():
+            sub = format_value(v, indent + 1)
+            lines.append(f'{pad}    {k} = {sub}')
+        lines.append(f'{pad}}}')
+        return '\n'.join(lines)
+    if isinstance(val, list):
+        lines = ['Array {']
+        for item in val:
+            sub = format_value(item, indent + 1)
+            lines.append(f'{pad}    {sub}')
+        lines.append(f'{pad}}}')
+        return '\n'.join(lines)
+    if isinstance(val, (bytes, bytearray)):
+        return val.decode('utf-8', errors='replace')
+    return str(val)
+
+
+def run_command(data, cmd_str, xml_out=False):
+    tokens = shlex.split(cmd_str)
+    if not tokens:
+        return data, False
+    action = tokens[0].lower()
+
+    if action == 'print':
+        keypath = tokens[1] if len(tokens) > 1 else ''
+        parts, _ = split_keypath(keypath)
+        val = navigate(data, parts) if parts else data
+        if xml_out:
+            sys.stdout.buffer.write(plistlib.dumps(val, fmt=plistlib.FMT_XML))
+        else:
+            print(format_value(val))
+        return data, False
+
+    if action == 'add':
+        if len(tokens) < 3:
+            raise ValueError(f'Add requires keypath and type: {cmd_str}')
+        keypath = tokens[1]
+        typ = tokens[2]
+        val_str = ' '.join(tokens[3:]) if len(tokens) > 3 else None
+        val = parse_typed_value(typ, val_str)
+        parts, append_array = split_keypath(keypath)
+
+        if append_array:
+            target = navigate(data, parts) if parts else data
+            if not isinstance(target, list):
+                raise TypeError(f'target is not an array: {keypath}')
+            target.append(val)
+            return data, True
+
+        if not parts:
+            raise ValueError('Add requires a non-empty keypath')
+        parent = navigate(data, parts[:-1]) if len(parts) > 1 else data
+        last = parts[-1]
+        if isinstance(parent, dict):
+            if last in parent:
+                raise KeyError(f'entry already exists: {keypath}')
+            parent[last] = val
+        elif isinstance(parent, list):
+            if last == '':
+                parent.append(val)
+            else:
+                idx = int(last)
+                parent.insert(idx, val)
+        else:
+            raise TypeError(f'parent is not a container: {keypath}')
+        return data, True
+
+    if action == 'set':
+        if len(tokens) < 3:
+            raise ValueError(f'Set requires keypath and value: {cmd_str}')
+        keypath = tokens[1]
+        val_str = ' '.join(tokens[2:])
+        parts, _ = split_keypath(keypath)
+        if not parts:
+            raise ValueError('Set requires a non-empty keypath')
+        parent = navigate(data, parts[:-1]) if len(parts) > 1 else data
+        last = parts[-1]
+        if isinstance(parent, dict):
+            if last not in parent:
+                raise KeyError(f'entry does not exist: {keypath}')
+            parent[last] = coerce_existing(parent[last], val_str)
+        elif isinstance(parent, list):
+            idx = int(last)
+            parent[idx] = coerce_existing(parent[idx], val_str)
+        else:
+            raise TypeError(f'parent is not a container: {keypath}')
+        return data, True
+
+    if action == 'delete':
+        if len(tokens) < 2:
+            raise ValueError(f'Delete requires keypath: {cmd_str}')
+        keypath = tokens[1]
+        parts, _ = split_keypath(keypath)
+        if not parts:
+            raise ValueError('Delete requires a non-empty keypath')
+        parent = navigate(data, parts[:-1]) if len(parts) > 1 else data
+        last = parts[-1]
+        if isinstance(parent, dict):
+            if last not in parent:
+                raise KeyError(f'entry does not exist: {keypath}')
+            del parent[last]
+        elif isinstance(parent, list):
+            del parent[int(last)]
+        else:
+            raise TypeError(f'parent is not a container: {keypath}')
+        return data, True
+
+    raise ValueError(f'unsupported command: {tokens[0]}')
+
+
+def main(argv):
+    commands = []
+    xml_out = False
+    path = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '-c':
+            if i + 1 >= len(argv):
+                print('PlistBuddy: -c requires an argument', file=sys.stderr)
+                return 1
+            commands.append(argv[i + 1])
+            i += 2
+        elif arg == '-x':
+            xml_out = True
+            i += 1
+        elif arg in ('-h', '--help'):
+            print(__doc__.strip())
+            return 0
+        elif arg.startswith('-'):
+            print(f'PlistBuddy: unknown option: {arg}', file=sys.stderr)
+            return 1
+        else:
+            path = arg
+            i += 1
+
+    if not path or not commands:
+        print('usage: PlistBuddy [-x] -c <command> <file>', file=sys.stderr)
+        return 1
+
+    try:
+        data, fmt = load_plist(path)
+        modified = False
+        for cmd in commands:
+            data, changed = run_command(data, cmd, xml_out=xml_out)
+            modified = modified or changed
+        if modified:
+            save_plist(path, data, fmt)
+    except Exception as exc:
+        print(f'PlistBuddy: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

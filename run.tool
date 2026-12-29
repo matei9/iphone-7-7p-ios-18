@@ -726,6 +726,7 @@ function check_and_get_deps
 	[[ -s "$deps_path/LLB.d11.im4p" ]] || zip_get "$ipsw_15_7p" Firmware/all_flash/LLB.d11.RELEASE.im4p "$deps_path/LLB.d11.im4p"
 
 	cp -R "$deps_path/SSHRD_Script" .
+	[[ -n "$IS_LINUX" && -x "$P/tools/linux/PlistBuddy" ]] && cp "$P/tools/linux/PlistBuddy" SSHRD_Script/Linux/PlistBuddy
 	chmod -R +x SSHRD_Script
 	cp "$deps_path/Pongo.bin" "$deps_path/sep_racer" "$deps_path/checkra1n-kpf-pongo" "$deps_path/ramdisk.dmg" "$deps_path/binpack.dmg" .
 

@@ -6,6 +6,7 @@ set -uo pipefail
 here="${0:A:h}"
 root="${here:h:h}"
 cd "$root" || exit 1
+export PATH="$root/tools/linux:$PATH"
 
 PASS=0
 FAIL=0
@@ -24,7 +25,7 @@ for s in run.tool tools/build_lzvn.sh tools/build_custom_sep.sh tools/rd17/build
 done
 
 echo "=== 2. Python shim compile checks ==="
-for p in tools/linux/plutil tools/linux/lsbom tools/linux/codesign tools/linux/devicetree-parse tools/linux/devicetree-repack; do
+for p in tools/linux/plutil tools/linux/lsbom tools/linux/codesign tools/linux/devicetree-parse tools/linux/devicetree-repack tools/linux/PlistBuddy; do
 	check "py_compile $p" python3 -m py_compile "$p"
 done
 
