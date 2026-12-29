@@ -1670,6 +1670,10 @@ EOF
 	chmod 644 "$stage/portdiag/ssh/authorized_keys"
 	cp "$artifacts_path/sshd.sh" "$stage/private/etc/rc.d/zz_sshd.sh"
 	chmod 755 "$stage/private/etc/rc.d/zz_sshd.sh"
+	if [[ -s "$artifacts_path/haptics.sh" ]]; then
+		cp "$artifacts_path/haptics.sh" "$stage/private/etc/rc.d/zz_haptics.sh"
+		chmod 755 "$stage/private/etc/rc.d/zz_haptics.sh"
+	fi
 	[[ -e rootmnt/bin/sh ]] || ln -s /cores/binpack/bin/sh "$stage/bin/sh"
 
 	# Motion/compass (PORT_LOG 2026-12-07/08). The AOP firmware stays the iOS 15 one (it also runs haptics, audio, the
