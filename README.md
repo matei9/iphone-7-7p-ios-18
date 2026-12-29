@@ -65,40 +65,81 @@ Useful options (all listed in the header of `run.tool`):
 Linux x86_64 is supported via:
 - Prebuilt Linux x86_64 binaries in `artifacts/tools/linux/` (`apfs-fuse`, `apfsutil`, `iBootpatch2` from `crystall1nedev/ipad6-ipados18` `ssv-patch`, static `ldid` v2.1.5-procursus8, `lzvn`, `openra1n` from `asdfugil/openra1n` `ipad6`, and chunked `pongoterm`).
 - Original macOS universal binaries are preserved intact in `artifacts/tools/mac/` so macOS stays 100% compatible.
-- Pure-Python compatibility shims in `tools/linux/` (`codesign`, `plutil`, `lsbom`, `devicetree-parse`, `devicetree-repack`, and streaming `pbzx`+`YAA1`+`links.txt` extractor `ota_extract.py`).
+- Pure-Python compatibility shims in `tools/linux/` (`PlistBuddy`, `codesign`, `plutil`, `lsbom`, `devicetree-parse`, `devicetree-repack`, low-RAM streaming IPSW member fetcher `pzb_stream.py`, and streaming `pbzx`+`YAA1`+`links.txt` extractor `ota_extract.py`).
 - `artifacts/Pongo_512m.bin`: PongoOS with `UPLOADSZ_MAX` raised from 128 MB to 512 MB so the uncompressed Linux-built `rd17.dmg` (~253 MB) uploads without macOS `ditto --hfsCompression`.
+- `artifacts/haptics.sh`: installed as `/private/etc/rc.d/zz_haptics.sh` to restart `audiomxd` once after `backboardd` initializes `AppleMaggie`, so Taptic Engine / Home Button haptics work automatically on boot.
 
-### Host tools required on Linux
+### Requirements on Linux
 
-`zsh`, `python3`, `curl`, `unzip`, `tar`, `ssh`, `scp`, `sshpass`, `irecovery`, `iproxy`, `gaster`, `img4`, `pzb`, `PlistBuddy`, `dmg2img`, `hfsplus`, `mkfs.hfsplus`, `fusermount3`, `xxd`, `sha256sum`, `openssl`, `df`. (`ldid` is already bundled statically in `artifacts/tools/linux/ldid`.)
+- **Free disk space:** plan for **~30–35 GB free** on the first run (or **~45–50 GB** if using `CACHE_IPSW=1`).
+- **Cable:** use a **USB-A to Lightning** cable plugged into a rear motherboard port if possible (USB-C-to-Lightning cables are often flaky with checkm8/DFU on Linux).
+- **Host CLI tools:** `zsh`, `python3`, `curl`, `unzip`, `tar`, `ssh`, `scp`, `sshpass`, `irecovery`, `iproxy`, `dmg2img`, `mkfs.hfsplus`, `fusermount3`, `xxd`, `sha256sum`, `openssl`, `df`, `usbmuxd`, plus `gcc`/`clang` and `libusb`/`openssl` headers (for building `gaster`).
+  - `PlistBuddy` and `ldid` are bundled in `tools/linux/PlistBuddy` and `artifacts/tools/linux/ldid`.
+  - `gaster`, `img4`, `pzb`, and `hfsplus` are fetched/built into `deps/` automatically on the first run.
 
-Run the non-destructive smoke tests to check your setup:
+On **Arch Linux**:
+```bash
+sudo pacman -S zsh sshpass usbmuxd libusbmuxd hfsprogs fuse3
+yay -S libirecovery dmg2img
+```
 
+Run the non-destructive smoke tests to verify your setup:
 ```bash
 ./tools/linux/smoke_test.sh
 ```
+*(It is normal for `smoke_test.sh` to report `gaster`, `img4`, `pzb`, and `hfsplus` as missing before the first `run.tool` run.)*
 
-### Running on Linux
+### Preparing the iPhone on Linux (flashing iOS 15.8.8)
 
-1. **Start `usbmuxd` with `-p` (`--no-preflight`)** in a separate terminal so `iproxy` can see the SSH ramdisk (older `usbmuxd` 1.1.1 hides devices whose `lockdownd` preflight fails):
+If your iPhone 7 / 7 Plus is not already on **iOS 15.8.8 (build `19H422`)**, you can restore it from Linux with `idevicerestore`:
+
+1. Build `idevicerestore` from source against your distro's official `libplist` / `libimobiledevice` packages (avoid AUR `idevicerestore-git` on Arch, as `libplist-git` breaks official `usbmuxd`):
+   ```bash
+   git clone --depth 1 https://github.com/libimobiledevice/idevicerestore /tmp/idevicerestore \
+     && cd /tmp/idevicerestore && ./autogen.sh && make -j$(nproc) && sudo make install
+   ```
+2. Make sure normal `usbmuxd` is running, put the phone into **Recovery mode**, and flash the iOS 15.8.8 IPSW (`-e` does a clean wipe):
+   ```bash
+   sudo systemctl start usbmuxd
+   sudo idevicerestore -e /path/to/iPhone_4.7_P3_15.8.8_19H422_Restore.ipsw
+   ```
+3. Boot iOS 15.8.8, complete the setup screen so the phone is **activated** at the Home Screen, and **do not set a passcode or Touch ID**.
+4. *(Optional)* Move your downloaded iOS 15.8.8 IPSW into `deps/ipsw_cache/` so `run.tool` extracts it locally instead of re-downloading ~5 GB:
+   ```bash
+   mkdir -p deps/ipsw_cache
+   mv /path/to/iPhone_4.7_P3_15.8.8_19H422_Restore.ipsw deps/ipsw_cache/
+   ```
+
+### Installing and booting on Linux
+
+1. **Terminal 1** — stop system `usbmuxd` and run it with `-p` (`--no-preflight`) so `iproxy` can connect to the SSH ramdisk (keep this terminal open):
    ```bash
    sudo systemctl stop usbmuxd
    sudo usbmuxd -f -v -p
    ```
-2. **Install** (put env vars *after* `sudo` so `sudo` doesn't strip them):
-   ```bash
-   sudo CACHE_IPSW=1 ./run.tool
-   ```
-3. **One-time Data+User split (`RD17`)**: pass the 512 MB PongoOS image:
-   ```bash
-   sudo RD17=1 PONGO_FILE=artifacts/Pongo_512m.bin ./run.tool
-   ```
-4. **Subsequent boots** use the normal 2 MB `ramdisk.dmg`:
+2. **Terminal 2** — run the first-time install (put env vars *after* `sudo` so `sudo` doesn't strip them; add `CACHE_IPSW=1` if you want to cache large `.dmg`/`.aea` downloads):
    ```bash
    sudo ./run.tool
    ```
+   - Follow the prompts to enter **DFU mode**.
+   - Transferring `root.dmg` (6.4 GB) and `os.dmg` (3.7 GB) over USB 2.0 SSH takes ~20–35 minutes total with no progress bar; let it run undisturbed.
+   - On 32 GB devices, answering `y` to removing iOS 15 reclaims ~7 GB (DFU mode is in hardware, so you can always restore stock iOS 15.8.8 later).
+   - When the install finishes and prompts to boot the Data split ramdisk (`iOS 18 expects data + user volumes to be split`), **press `Ctrl+C`** so you can launch `RD17` with the 512 MB PongoOS image in the next step.
+3. **One-time Data+User split (`RD17`)** — pass `artifacts/Pongo_512m.bin`:
+   ```bash
+   sudo RD17=1 PONGO_FILE=artifacts/Pongo_512m.bin ./run.tool
+   ```
+   *(Seeing `xnu now owns the framebuffer` followed by `USB error: LIBUSB_ERROR_IO` is normal — wait a few minutes for the phone to finish splitting and reboot to Recovery.)*
+4. **Boot iOS 18** (first boot after `RD17`, and every subsequent reboot):
+   ```bash
+   sudo ./run.tool
+   ```
+   *(Answer `y` when asked to boot the installed system. When done, press `Ctrl+C` in Terminal 1 and restore normal `usbmuxd` with `sudo systemctl start usbmuxd`.)*
 
-> **Note:** On Arch Linux, `PlistBuddy` wraps printed strings in double quotes and requires capitalized subcommands (`Print`, `Set`, `Add`, `Delete`) with `-c` before the plist path; `run.tool` handles this automatically via `pb_print`.
+### Linux troubleshooting
+
+- **`gaster decrypt` fails in `SSHRD_Script`:** Force-reboot the iPhone completely out of DFU (hold **Volume Down + Power** until the Apple logo appears) to clear any stale pwnDFU USB state, then re-enter a fresh DFU mode.
+- **Damaged touchscreen during Setup Assistant:** Once booted into iOS 18, run `sudo ./tools/linux/skip_setup.sh` to mark Setup Assistant complete over USB SSH (`port 2222`) and respring straight to the Home Screen.
 
 ## What works / what doesn't
 
