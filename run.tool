@@ -1619,13 +1619,21 @@ EOF
 B=/cores/binpack
 (
 i=0
-while [ $i -lt 120 ]; do
+while true; do
 	for c in /private/var/containers/Bundle/Application/*/Camera.app/Camera; do
 		[ -f "$c" ] || continue
-		$B/usr/bin/grep -q camfix.dylib "$c" && exit 0
-		$B/bin/cat /usr/share/camfix/Camera > "$c" && exit 0
+		$B/usr/bin/grep -qa camfix.dylib "$c" && exit 0
+		if $B/bin/cat /usr/share/camfix/Camera > "$c"; then
+			$B/usr/bin/killall -9 Camera 2>/dev/null || true
+			exit 0
+		fi
 	done
-	$B/bin/sleep 5; i=$((i + 1))
+	if [ $i -lt 120 ]; then
+		$B/bin/sleep 5
+		i=$((i + 1))
+	else
+		$B/bin/sleep 30
+	fi
 done
 ) > /dev/null 2>&1 &
 exit 0
